@@ -550,6 +550,7 @@
             </div>
 
             <h3>Clientes</h3>
+            <input type="text" id="buscaCliente" placeholder="Buscar cliente por nome ou telefone" oninput="renderizarClientes()" style="margin-bottom:12px">
             <ul class="clientes-lista" id="lista"></ul>
           </div>
         </section>
@@ -758,6 +759,17 @@
 
       if (!res.ok) {
         alert("⚠️ " + (dados.msg || "Erro ao salvar cliente."));
+
+        if (res.status === 409) {
+          // sincroniza a lista com o servidor e mostra o cliente que já existe
+          await carregar();
+          const busca = document.getElementById("buscaCliente");
+          if (busca && dados.existente && dados.existente.nome) {
+            busca.value = dados.existente.nome;
+            renderizarClientes();
+          }
+        }
+
         return { erro: true };
       }
 
@@ -790,9 +802,22 @@
     }
 
     async function carregar() {
-      const res = await fetch("/clientes");
-      listaClientes = await res.json();
-      renderizarClientes();
+      const lista = document.getElementById("lista");
+
+      try {
+        const res = await fetch("/clientes", { cache: "no-store" });
+        const dados = await res.json();
+
+        if (!res.ok || !Array.isArray(dados)) {
+          throw new Error((dados && dados.msg) || ("HTTP " + res.status));
+        }
+
+        listaClientes = dados;
+        renderizarClientes();
+      } catch (erro) {
+        console.error("Erro ao carregar clientes:", erro);
+        lista.innerHTML = `<li class="cliente-item">⚠️ Não foi possível carregar a lista de clientes (${escaparHTML(erro.message)}).</li>`;
+      }
     }
 
     function renderizarClientes() {
@@ -800,7 +825,22 @@
       lista.innerHTML = "";
       document.getElementById("statClientes").innerText = listaClientes.length;
 
-      listaClientes.forEach(c => {
+      const norm = (s) => String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+      const termo = norm(document.getElementById("buscaCliente")?.value);
+      const termoDigitos = termo.replace(/\D/g, "");
+
+      const visiveis = listaClientes.filter(c =>
+        !termo ||
+        norm(c.nome).includes(termo) ||
+        (termoDigitos && String(c.telefone || "").replace(/\D/g, "").includes(termoDigitos))
+      );
+
+      if (listaClientes.length && !visiveis.length) {
+        lista.innerHTML = `<li class="cliente-item">Nenhum cliente encontrado.</li>`;
+        return;
+      }
+
+      visiveis.forEach(c => {
         if (c._id === clienteEditandoId) {
           lista.innerHTML += `
             <li class="cliente-item">
