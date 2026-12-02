@@ -1083,7 +1083,18 @@
         currency: "BRL"
       });
 
-      const dataAtual = new Date().toLocaleDateString("pt-BR");
+      const formatarDataHora = (valor) => {
+        if (!valor) return "-";
+        const d = new Date(valor);
+        if (isNaN(d)) return "-";
+        return d.toLocaleDateString("pt-BR") + " " +
+          d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+      };
+
+      // Entrada = data em que a OS foi criada (os.data)
+      const dataEntrada = formatarDataHora(os.data);
+      // Saída = data em que a OS passou para "Pronto" (os.dataSaida)
+      const dataSaida = os.status === "Pronto" ? formatarDataHora(os.dataSaida) : "-";
 
       const janela = window.open("", "_blank");
 
@@ -1092,15 +1103,27 @@
         <html lang="pt-BR">
         <head>
           <meta charset="UTF-8">
-          <title>Ordem de Serviço</title>
+          <title>OS ${os.numeroOS || ""}</title>
           <style>
-            body { font-family: Arial, sans-serif; padding: 30px; color: #000; }
-            .cabecalho { text-align: center; margin-bottom: 25px; }
-            .cabecalho h1 { margin: 0; font-size: 28px; }
-            .cabecalho p { margin: 4px 0; font-size: 14px; }
-            .box { border: 2px solid #000; padding: 20px; }
-            p { font-size: 16px; margin: 10px 0; }
-            .linha { margin-top: 35px; border-top: 1px solid #000; width: 300px; padding-top: 8px; }
+            @page { size: 80mm auto; margin: 0; }
+            * { box-sizing: border-box; }
+            html, body { margin: 0; padding: 0; }
+            body {
+              width: 80mm;
+              padding: 3mm 4mm;
+              font-family: Arial, sans-serif;
+              font-size: 12px;
+              color: #000;
+            }
+            .cabecalho { text-align: center; margin-bottom: 8px; }
+            .cabecalho h1 { margin: 0; font-size: 16px; }
+            .cabecalho p { margin: 2px 0; font-size: 11px; }
+            .titulo { text-align: center; font-size: 14px; font-weight: bold; margin: 6px 0; }
+            .sep { border-top: 1px dashed #000; margin: 6px 0; }
+            p { margin: 4px 0; font-size: 12px; word-wrap: break-word; }
+            .assinatura { margin-top: 22px; text-align: center; font-size: 11px; }
+            .assinatura .traco { border-top: 1px solid #000; padding-top: 3px; }
+            .assinatura img { width: 40mm; max-width: 100%; }
           </style>
         </head>
         <body>
@@ -1110,26 +1133,29 @@
             <p>Patos - PB</p>
           </div>
 
-          <div class="box">
-            <h2 style="text-align:center;">ORDEM DE SERVIÇO</h2>
-            <p><strong>Número:</strong> OS #${os.numeroOS || "-"}</p>
-            <p><strong>Data:</strong> ${dataAtual}</p>
-            <p><strong>Cliente:</strong> ${os.cliente}</p>
-            <p><strong>Equipamento:</strong> ${os.equipamento}</p>
-            <p><strong>Defeito:</strong> ${os.defeito}</p>
-            <p><strong>Itens deixados:</strong> ${formatarItens(os.itens)}</p>
-            <p><strong>Observações:</strong> ${os.obs || "-"}</p>
-            <p><strong>Status:</strong> ${os.status}</p>
-            <p><strong>Valor:</strong> ${valorFormatado}</p>
+          <div class="sep"></div>
+          <div class="titulo">ORDEM DE SERVIÇO</div>
+          <div class="sep"></div>
 
+          <p><strong>Número:</strong> OS #${os.numeroOS || "-"}</p>
+          <p><strong>Entrada:</strong> ${dataEntrada}</p>
+          <p><strong>Saída:</strong> ${dataSaida}</p>
+          <div class="sep"></div>
+          <p><strong>Cliente:</strong> ${os.cliente || "-"}</p>
+          <p><strong>Equipamento:</strong> ${os.equipamento || "-"}</p>
+          <p><strong>Defeito:</strong> ${os.defeito || "-"}</p>
+          <p><strong>Itens deixados:</strong> ${formatarItens(os.itens)}</p>
+          <p><strong>Observações:</strong> ${os.obs || "-"}</p>
+          <div class="sep"></div>
+          <p><strong>Status:</strong> ${os.status || "-"}</p>
+          <p><strong>Valor:</strong> ${valorFormatado}</p>
+
+          <div class="assinatura">
             <br><br>
-            <div class="linha">Assinatura do Cliente</div>
-            <br><br>
-            <div style="margin-top:30px;">
-              <img src="/assinatura.png" style="width:200px;"><br>
-              ___________________________<br>
-               Assinatura da Assistência
-          </div>
+            <div class="traco">Assinatura do Cliente</div>
+            <br>
+            <img src="/assinatura.png"><br>
+            <div class="traco">Assinatura da Assistência</div>
           </div>
         </body>
         </html>
@@ -1137,7 +1163,8 @@
 
       janela.document.close();
       janela.focus();
-      janela.print();
+      // pequena espera para a imagem da assinatura carregar antes de imprimir
+      setTimeout(() => janela.print(), 400);
     }
 
     function fazerLogin() {

@@ -53,6 +53,10 @@ const OS = mongoose.model("OS", {
   data: {
     type: Date,
     default: Date.now
+  },
+  dataSaida: {
+    type: Date,
+    default: null
   }
 });
 
@@ -113,6 +117,17 @@ app.put("/os/:id", async (req, res) => {
       return res.status(404).json({ msg: "OS não encontrada" });
     }
 
+    const novoStatus = req.body.status ?? osAtual.status;
+    let dataSaida = osAtual.dataSaida || null;
+
+    if (novoStatus === "Pronto" && osAtual.status !== "Pronto") {
+      // OS acabou de ficar pronta: grava a data de conclusão
+      dataSaida = new Date();
+    } else if (novoStatus !== "Pronto") {
+      // OS voltou para outro status: limpa a data de saída
+      dataSaida = null;
+    }
+
     const os = await OS.findByIdAndUpdate(
       req.params.id,
       {
@@ -122,7 +137,8 @@ app.put("/os/:id", async (req, res) => {
         valor: req.body.valor !== undefined ? Number(req.body.valor) : osAtual.valor,
         obs: req.body.obs ?? osAtual.obs,
         itens: req.body.itens ?? osAtual.itens,
-        status: req.body.status ?? osAtual.status
+        status: novoStatus,
+        dataSaida
       },
       { new: true }
     );
