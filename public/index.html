@@ -269,6 +269,19 @@
       margin-bottom: 4px;
     }
 
+    .cliente-item span {
+      display: block;
+      color: #475569;
+      font-size: 14px;
+    }
+
+    .cliente-acoes {
+      display: flex;
+      gap: 8px;
+      margin-top: 10px;
+      flex-wrap: wrap;
+    }
+
     .os-lista {
       max-height: 500px;
       overflow-y: auto;
@@ -712,7 +725,48 @@
       return String(cliente.telefone).replace(/\D/g, "");
     }
 
+    let clienteEditandoId = null;
+    let salvandoCliente = false;
+
+    function escaparHTML(texto) {
+      return String(texto ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    // Envia cliente ao servidor. Se o telefone já existir, pergunta antes de forçar.
+    async function enviarCliente(url, metodo, corpo) {
+      const opcoes = (extra) => ({
+        method: metodo,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...corpo, ...extra })
+      });
+
+      let res = await fetch(url, opcoes({}));
+      let dados = await res.json().catch(() => ({}));
+
+      if (res.status === 409 && dados.tipo === "telefone") {
+        const seguir = confirm(`⚠️ ${dados.msg}\n\nDeseja salvar mesmo assim?`);
+        if (!seguir) return { cancelado: true };
+
+        res = await fetch(url, opcoes({ forcar: true }));
+        dados = await res.json().catch(() => ({}));
+      }
+
+      if (!res.ok) {
+        alert("⚠️ " + (dados.msg || "Erro ao salvar cliente."));
+        return { erro: true };
+      }
+
+      return { ok: true, dados };
+    }
+
     async function cadastrar() {
+      if (salvandoCliente) return;
+
       const nome = document.getElementById("nome").value.trim();
       const telefone = document.getElementById("telefone").value.trim();
 
@@ -721,35 +775,114 @@
         return;
       }
 
-      await fetch("/clientes", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ nome, telefone })
-      });
+      salvandoCliente = true;
+      try {
+        const r = await enviarCliente("/clientes", "POST", { nome, telefone });
+        if (!r.ok) return;
 
-      document.getElementById("nome").value = "";
-      document.getElementById("telefone").value = "";
+        document.getElementById("nome").value = "";
+        document.getElementById("telefone").value = "";
 
-      await carregar();
-      await carregarClientesParaBusca();
+        await carregar();
+      } finally {
+        salvandoCliente = false;
+      }
     }
 
     async function carregar() {
       const res = await fetch("/clientes");
-      const dados = await res.json();
+      listaClientes = await res.json();
+      renderizarClientes();
+    }
 
+    function renderizarClientes() {
       const lista = document.getElementById("lista");
       lista.innerHTML = "";
-      document.getElementById("statClientes").innerText = dados.length;
+      document.getElementById("statClientes").innerText = listaClientes.length;
 
-      dados.forEach(c => {
-        lista.innerHTML += `
-          <li class="cliente-item">
-            <strong>${c.nome}</strong>
-            <span>${c.telefone}</span>
-          </li>
-        `;
+      listaClientes.forEach(c => {
+        if (c._id === clienteEditandoId) {
+          lista.innerHTML += `
+            <li class="cliente-item">
+              <div class="form-grid">
+                <input type="text" id="editNomeCliente" value="${escaparHTML(c.nome)}" placeholder="Nome do cliente">
+                <input type="text" id="editTelefoneCliente" value="${escaparHTML(c.telefone)}" placeholder="Telefone">
+              </div>
+              <div class="cliente-acoes">
+                <button class="btn-success" onclick="salvarEdicaoCliente('${c._id}')">Salvar</button>
+                <button class="btn-fechar" onclick="cancelarEdicaoCliente()">Cancelar</button>
+              </div>
+            </li>
+          `;
+        } else {
+          lista.innerHTML += `
+            <li class="cliente-item">
+              <strong>${escaparHTML(c.nome)}</strong>
+              <span>${escaparHTML(c.telefone)}</span>
+              <div class="cliente-acoes">
+                <button class="btn-edit" onclick="editarCliente('${c._id}')">Editar</button>
+                <button class="btn-delete" onclick="excluirCliente('${c._id}')">Excluir</button>
+              </div>
+            </li>
+          `;
+        }
       });
+    }
+
+    function editarCliente(id) {
+      clienteEditandoId = id;
+      renderizarClientes();
+    }
+
+    function cancelarEdicaoCliente() {
+      clienteEditandoId = null;
+      renderizarClientes();
+    }
+
+    async function salvarEdicaoCliente(id) {
+      if (salvandoCliente) return;
+
+      const nome = document.getElementById("editNomeCliente").value.trim();
+      const telefone = document.getElementById("editTelefoneCliente").value.trim();
+
+      if (!nome || !telefone) {
+        alert("⚠️ Preencha nome e telefone!");
+        return;
+      }
+
+      salvandoCliente = true;
+      try {
+        const r = await enviarCliente(`/clientes/${id}`, "PUT", { nome, telefone });
+        if (!r.ok) return;
+
+        clienteEditandoId = null;
+        await carregar();
+        // se o nome mudou, as OS do cliente foram renomeadas no servidor
+        await carregarOS();
+      } finally {
+        salvandoCliente = false;
+      }
+    }
+
+    async function excluirCliente(id) {
+      const cliente = listaClientes.find(c => c._id === id);
+      if (!cliente) return;
+
+      const qtdOS = listaOrdens.filter(os => os.cliente === cliente.nome).length;
+      const aviso = qtdOS > 0
+        ? `\n\nEle tem ${qtdOS} OS registrada(s). As OS continuam existindo, mas o WhatsApp deixará de achar o telefone dele.`
+        : "";
+
+      if (!confirm(`Deseja excluir o cliente "${cliente.nome}"?${aviso}`)) return;
+
+      const res = await fetch(`/clientes/${id}`, { method: "DELETE" });
+      if (!res.ok) {
+        alert("⚠️ Erro ao excluir cliente.");
+        return;
+      }
+
+      if (clienteEditandoId === id) clienteEditandoId = null;
+      await carregar();
     }
 
     async function salvarOS() {

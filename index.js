@@ -60,12 +60,133 @@ const OS = mongoose.model("OS", {
   }
 });
 
+// ---------- Clientes: normalização e verificação de duplicados ----------
+function normalizarNome(txt) {
+  return String(txt || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function normalizarTelefone(txt) {
+  let digitos = String(txt || "").replace(/\D/g, "");
+  if (digitos.length > 11 && digitos.startsWith("55")) digitos = digitos.slice(2);
+  return digitos;
+}
+
+// Retorna { tipo: "nome" | "telefone", cliente } ou null
+async function buscarDuplicado(nome, telefone, ignorarId) {
+  const todos = await Cliente.find();
+  const outros = todos.filter(c => !ignorarId || String(c._id) !== String(ignorarId));
+
+  const n = normalizarNome(nome);
+  const porNome = outros.find(c => normalizarNome(c.nome) === n);
+  if (porNome) return { tipo: "nome", cliente: porNome };
+
+  const t = normalizarTelefone(telefone);
+  if (t) {
+    const porTel = outros.find(c => normalizarTelefone(c.telefone) === t);
+    if (porTel) return { tipo: "telefone", cliente: porTel };
+  }
+
+  return null;
+}
+
+function respostaDuplicado(res, dup) {
+  const c = dup.cliente;
+  const msg = dup.tipo === "nome"
+    ? `Já existe um cliente chamado "${c.nome}" (${c.telefone || "sem telefone"}).`
+    : `Este telefone já está cadastrado para "${c.nome}".`;
+
+  return res.status(409).json({
+    msg,
+    tipo: dup.tipo,
+    existente: { nome: c.nome, telefone: c.telefone }
+  });
+}
+
 app.post("/clientes", async (req, res) => {
   try {
-    await Cliente.create(req.body);
+    const nome = String(req.body?.nome || "").trim();
+    const telefone = String(req.body?.telefone || "").trim();
+
+    if (!nome || !telefone) {
+      return res.status(400).json({ msg: "Preencha nome e telefone" });
+    }
+
+    const dup = await buscarDuplicado(nome, telefone);
+
+    // Nome repetido é sempre bloqueado (a OS é ligada ao cliente pelo nome).
+    // Telefone repetido só passa se o usuário confirmar (forcar: true).
+    if (dup && (dup.tipo === "nome" || !req.body.forcar)) {
+      return respostaDuplicado(res, dup);
+    }
+
+    await Cliente.create({ nome, telefone });
     res.json({ msg: "Cliente cadastrado" });
   } catch (error) {
     res.status(500).json({ msg: "Erro ao cadastrar cliente" });
+  }
+});
+
+app.put("/clientes/:id", async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ msg: "Cliente inválido" });
+    }
+
+    const atual = await Cliente.findById(req.params.id);
+    if (!atual) {
+      return res.status(404).json({ msg: "Cliente não encontrado" });
+    }
+
+    const nome = String(req.body?.nome || "").trim();
+    const telefone = String(req.body?.telefone || "").trim();
+
+    if (!nome || !telefone) {
+      return res.status(400).json({ msg: "Preencha nome e telefone" });
+    }
+
+    const dup = await buscarDuplicado(nome, telefone, req.params.id);
+    if (dup && (dup.tipo === "nome" || !req.body.forcar)) {
+      return respostaDuplicado(res, dup);
+    }
+
+    const nomeAntigo = atual.nome;
+
+    atual.nome = nome;
+    atual.telefone = telefone;
+    await atual.save();
+
+    // As OS guardam o nome do cliente como texto: acompanha a renomeação
+    let osAtualizadas = 0;
+    if (nomeAntigo !== nome) {
+      const r = await OS.updateMany({ cliente: nomeAntigo }, { cliente: nome });
+      osAtualizadas = r.modifiedCount || 0;
+    }
+
+    res.json({ msg: "Cliente atualizado", osAtualizadas });
+  } catch (error) {
+    res.status(500).json({ msg: "Erro ao editar cliente" });
+  }
+});
+
+app.delete("/clientes/:id", async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ msg: "Cliente inválido" });
+    }
+
+    const removido = await Cliente.findByIdAndDelete(req.params.id);
+    if (!removido) {
+      return res.status(404).json({ msg: "Cliente não encontrado" });
+    }
+
+    res.json({ msg: "Cliente excluído" });
+  } catch (error) {
+    res.status(500).json({ msg: "Erro ao excluir cliente" });
   }
 });
 
