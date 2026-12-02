@@ -1,3 +1,4 @@
+
 const express = require("express");
 const cors = require("cors");
 const mongoose = require("mongoose");
@@ -6,17 +7,28 @@ const crypto = require("crypto");
 
 const app = express();
 
-// Proteção específica do Financeiro
-// Senha padrão inicial: 25021984
-const SENHA_FINANCEIRO = process.env.FINANCEIRO_SENHA || "25021984";
+// ==========================================
+// CONFIGURAÇÕES
+// ==========================================
+
+const PORT = process.env.PORT || 3000;
+
+const SENHA_FINANCEIRO =
+  process.env.FINANCEIRO_SENHA || "25021984";
+
 let tokenFinanceiro = null;
 
 app.use(express.json());
 app.use(cors());
 app.use(express.static(path.join(__dirname, "public")));
 
+// ==========================================
+// CONEXÃO COM MONGODB
+// ==========================================
+
 mongoose.connect(
-  process.env.MONGO_URI || "mongodb://127.0.0.1:27017/assistencia"
+  process.env.MONGO_URI ||
+  "mongodb://127.0.0.1:27017/assistencia"
 );
 
 mongoose.connection.on("connected", () => {
@@ -24,8 +36,12 @@ mongoose.connection.on("connected", () => {
 });
 
 mongoose.connection.on("error", (err) => {
-  console.log("Erro no banco:", err);
+  console.error("Erro no banco:", err);
 });
+
+// ==========================================
+// MODELOS
+// ==========================================
 
 const Cliente = mongoose.model("Cliente", {
   nome: String,
@@ -34,12 +50,15 @@ const Cliente = mongoose.model("Cliente", {
 
 const OS = mongoose.model("OS", {
   numeroOS: Number,
+
   cliente: String,
   equipamento: String,
   defeito: String,
+
   status: String,
   valor: Number,
   obs: String,
+
   itens: {
     carregador: Boolean,
     bateria: Boolean,
@@ -50,17 +69,30 @@ const OS = mongoose.model("OS", {
     outroCheck: Boolean,
     outroTexto: String
   },
+
   data: {
     type: Date,
     default: Date.now
   },
+
   dataSaida: {
     type: Date,
     default: null
   }
 });
 
-// ---------- Clientes: normalização e verificação de duplicados ----------
+// Contador para evitar números repetidos de OS
+// em cadastros simultâneos.
+
+const ContadorOS = mongoose.model("ContadorOS", {
+  _id: String,
+  sequencia: Number
+});
+
+// ==========================================
+// FUNÇÕES AUXILIARES
+// ==========================================
+
 function normalizarNome(txt) {
   return String(txt || "")
     .normalize("NFD")
@@ -72,40 +104,142 @@ function normalizarNome(txt) {
 
 function normalizarTelefone(txt) {
   let digitos = String(txt || "").replace(/\D/g, "");
-  if (digitos.length > 11 && digitos.startsWith("55")) digitos = digitos.slice(2);
+
+  if (digitos.length > 11 && digitos.startsWith("55")) {
+    digitos = digitos.slice(2);
+  }
+
   return digitos;
 }
 
-// Retorna { tipo: "nome" | "telefone", cliente } ou null
+function validarId(id) {
+  return mongoose.isValidObjectId(id);
+}
+
+function respostaErro(res, error, mensagem) {
+  console.error(mensagem, error);
+
+  return res.status(500).json({
+    msg: mensagem
+  });
+}
+
+// ==========================================
+// VERIFICAR CLIENTES DUPLICADOS
+// ==========================================
+
 async function buscarDuplicado(nome, telefone, ignorarId) {
   const todos = await Cliente.find();
-  const outros = todos.filter(c => !ignorarId || String(c._id) !== String(ignorarId));
 
-  const n = normalizarNome(nome);
-  const porNome = outros.find(c => normalizarNome(c.nome) === n);
-  if (porNome) return { tipo: "nome", cliente: porNome };
+  const outros = todos.filter(c =>
+    !ignorarId || String(c._id) !== String(ignorarId)
+  );
 
-  const t = normalizarTelefone(telefone);
-  if (t) {
-    const porTel = outros.find(c => normalizarTelefone(c.telefone) === t);
-    if (porTel) return { tipo: "telefone", cliente: porTel };
+  const nomeNormalizado = normalizarNome(nome);
+  const telefoneNormalizado = normalizarTelefone(telefone);
+
+  const porNome = outros.find(c =>
+    normalizarNome(c.nome) === nomeNormalizado
+  );
+
+  if (porNome) {
+    return {
+      tipo: "nome",
+      cliente: porNome
+    };
+  }
+
+  if (telefoneNormalizado) {
+    const porTelefone = outros.find(c =>
+      normalizarTelefone(c.telefone) === telefoneNormalizado
+    );
+
+    if (porTelefone) {
+      return {
+        tipo: "telefone",
+        cliente: porTelefone
+      };
+    }
   }
 
   return null;
 }
 
-function respostaDuplicado(res, dup) {
-  const c = dup.cliente;
-  const msg = dup.tipo === "nome"
+function respostaDuplicado(res, duplicado) {
+  const c = duplicado.cliente;
+
+  const msg = duplicado.tipo === "nome"
     ? `Já existe um cliente chamado "${c.nome}" (${c.telefone || "sem telefone"}).`
     : `Este telefone já está cadastrado para "${c.nome}".`;
 
   return res.status(409).json({
     msg,
-    tipo: dup.tipo,
-    existente: { nome: c.nome, telefone: c.telefone }
+    tipo: duplicado.tipo,
+    existente: {
+      nome: c.nome,
+      telefone: c.telefone
+    }
   });
 }
+
+// ==========================================
+// NUMERAÇÃO AUTOMÁTICA DAS OS
+// ==========================================
+
+async function obterProximoNumeroOS() {
+  const idContador = "ordens_servico";
+
+  let contador = await ContadorOS.findOneAndUpdate(
+    { _id: idContador },
+    { $inc: { sequencia: 1 } },
+    { new: true }
+  );
+
+  if (contador) {
+    return contador.sequencia;
+  }
+
+  const ultimaOS = await OS.findOne().sort({
+    numeroOS: -1
+  });
+
+  const ultimoNumero = ultimaOS
+    ? Number(ultimaOS.numeroOS) || 1000
+    : 1000;
+
+  const proximoNumero = ultimoNumero + 1;
+
+  try {
+    await ContadorOS.create({
+      _id: idContador,
+      sequencia: proximoNumero
+    });
+
+    return proximoNumero;
+
+  } catch (error) {
+    // Outro cadastro pode ter inicializado o contador
+    // simultaneamente. Nesse caso, incrementamos o existente.
+
+    if (error.code === 11000) {
+      contador = await ContadorOS.findOneAndUpdate(
+        { _id: idContador },
+        { $inc: { sequencia: 1 } },
+        { new: true }
+      );
+
+      if (contador) {
+        return contador.sequencia;
+      }
+    }
+
+    throw error;
+  }
+}
+
+// ==========================================
+// CADASTRAR CLIENTE
+// ==========================================
 
 app.post("/clientes", async (req, res) => {
   try {
@@ -113,229 +247,458 @@ app.post("/clientes", async (req, res) => {
     const telefone = String(req.body?.telefone || "").trim();
 
     if (!nome || !telefone) {
-      return res.status(400).json({ msg: "Preencha nome e telefone" });
+      return res.status(400).json({
+        msg: "Preencha nome e telefone."
+      });
     }
 
-    const dup = await buscarDuplicado(nome, telefone);
+    const duplicado = await buscarDuplicado(nome, telefone);
 
-    // Nome repetido é sempre bloqueado (a OS é ligada ao cliente pelo nome).
-    // Telefone repetido só passa se o usuário confirmar (forcar: true).
-    if (dup && (dup.tipo === "nome" || !req.body.forcar)) {
-      return respostaDuplicado(res, dup);
+    if (duplicado) {
+      return respostaDuplicado(res, duplicado);
     }
 
-    await Cliente.create({ nome, telefone });
-    res.json({ msg: "Cliente cadastrado" });
+    await Cliente.create({
+      nome,
+      telefone
+    });
+
+    res.json({
+      msg: "Cliente cadastrado com sucesso."
+    });
+
   } catch (error) {
-    res.status(500).json({ msg: "Erro ao cadastrar cliente" });
+    respostaErro(res, error, "Erro ao cadastrar cliente.");
   }
 });
 
+// ==========================================
+// LISTAR CLIENTES
+// ==========================================
+
+app.get("/clientes", async (req, res) => {
+  try {
+    const clientes = await Cliente.find().sort({
+      nome: 1
+    });
+
+    res.json(clientes);
+
+  } catch (error) {
+    respostaErro(res, error, "Erro ao buscar clientes.");
+  }
+});
+
+// ==========================================
+// EDITAR CLIENTE
+// ==========================================
+
 app.put("/clientes/:id", async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
-      return res.status(400).json({ msg: "Cliente inválido" });
+    if (!validarId(req.params.id)) {
+      return res.status(400).json({
+        msg: "Cliente inválido."
+      });
     }
 
     const atual = await Cliente.findById(req.params.id);
+
     if (!atual) {
-      return res.status(404).json({ msg: "Cliente não encontrado" });
+      return res.status(404).json({
+        msg: "Cliente não encontrado."
+      });
     }
 
     const nome = String(req.body?.nome || "").trim();
     const telefone = String(req.body?.telefone || "").trim();
 
     if (!nome || !telefone) {
-      return res.status(400).json({ msg: "Preencha nome e telefone" });
+      return res.status(400).json({
+        msg: "Preencha nome e telefone."
+      });
     }
 
-    const dup = await buscarDuplicado(nome, telefone, req.params.id);
-    if (dup && (dup.tipo === "nome" || !req.body.forcar)) {
-      return respostaDuplicado(res, dup);
+    const duplicado = await buscarDuplicado(
+      nome,
+      telefone,
+      req.params.id
+    );
+
+    if (duplicado) {
+      return respostaDuplicado(res, duplicado);
     }
 
     const nomeAntigo = atual.nome;
 
     atual.nome = nome;
     atual.telefone = telefone;
+
     await atual.save();
 
-    // As OS guardam o nome do cliente como texto: acompanha a renomeação
+    // Atualiza o nome nas OS antigas para preservar
+    // a identificação do cliente e o histórico.
+
     let osAtualizadas = 0;
+
     if (nomeAntigo !== nome) {
-      const r = await OS.updateMany({ cliente: nomeAntigo }, { cliente: nome });
-      osAtualizadas = r.modifiedCount || 0;
+      const resultado = await OS.updateMany(
+        { cliente: nomeAntigo },
+        { $set: { cliente: nome } }
+      );
+
+      osAtualizadas = resultado.modifiedCount || 0;
     }
 
-    res.json({ msg: "Cliente atualizado", osAtualizadas });
+    res.json({
+      msg: "Cliente atualizado com sucesso.",
+      osAtualizadas
+    });
+
   } catch (error) {
-    res.status(500).json({ msg: "Erro ao editar cliente" });
+    respostaErro(res, error, "Erro ao editar cliente.");
   }
 });
+
+// ==========================================
+// EXCLUIR CLIENTE
+// ==========================================
 
 app.delete("/clientes/:id", async (req, res) => {
   try {
-    if (!mongoose.isValidObjectId(req.params.id)) {
-      return res.status(400).json({ msg: "Cliente inválido" });
+    if (!validarId(req.params.id)) {
+      return res.status(400).json({
+        msg: "Cliente inválido."
+      });
     }
 
-    const removido = await Cliente.findByIdAndDelete(req.params.id);
-    if (!removido) {
-      return res.status(404).json({ msg: "Cliente não encontrado" });
+    const cliente = await Cliente.findById(req.params.id);
+
+    if (!cliente) {
+      return res.status(404).json({
+        msg: "Cliente não encontrado."
+      });
     }
 
-    res.json({ msg: "Cliente excluído" });
+    const quantidadeOS = await OS.countDocuments({
+      cliente: cliente.nome
+    });
+
+    if (quantidadeOS > 0) {
+      return res.status(409).json({
+        msg: `Este cliente possui ${quantidadeOS} OS registrada(s). Não é possível excluir para preservar o histórico.`
+      });
+    }
+
+    await Cliente.findByIdAndDelete(req.params.id);
+
+    res.json({
+      msg: "Cliente excluído com sucesso."
+    });
+
   } catch (error) {
-    res.status(500).json({ msg: "Erro ao excluir cliente" });
+    respostaErro(res, error, "Erro ao excluir cliente.");
   }
 });
 
-app.get("/clientes", async (req, res) => {
-  try {
-    const clientes = await Cliente.find().sort({ nome: 1 });
-    res.json(clientes);
-  } catch (error) {
-    res.status(500).json({ msg: "Erro ao buscar clientes" });
-  }
-});
+// ==========================================
+// CRIAR ORDEM DE SERVIÇO
+// ==========================================
 
 app.post("/os", async (req, res) => {
   try {
-    const ultimaOS = await OS.findOne().sort({ numeroOS: -1 });
-    const proximoNumero = ultimaOS ? ultimaOS.numeroOS + 1 : 1001;
+    const cliente = String(req.body?.cliente || "").trim();
+    const equipamento = String(req.body?.equipamento || "").trim();
+    const defeito = String(req.body?.defeito || "").trim();
+
+    if (!cliente || !equipamento || !defeito) {
+      return res.status(400).json({
+        msg: "Preencha cliente, equipamento e defeito."
+      });
+    }
+
+    const numeroOS = await obterProximoNumeroOS();
 
     const novaOS = await OS.create({
-      numeroOS: proximoNumero,
-      cliente: req.body.cliente,
-      equipamento: req.body.equipamento,
-      defeito: req.body.defeito,
+      numeroOS,
+
+      cliente,
+      equipamento,
+      defeito,
+
       valor: Number(req.body.valor) || 0,
       obs: req.body.obs || "",
       itens: req.body.itens || {},
-      status: "Recebido"
+
+      status: "Recebido",
+
+      // Data de entrada registrada pelo servidor.
+      data: new Date(),
+
+      // Ainda não existe data de saída.
+      dataSaida: null
     });
 
-    res.json({ msg: "OS criada", os: novaOS });
+    res.json({
+      msg: "OS criada com sucesso.",
+      os: novaOS
+    });
+
   } catch (error) {
-    res.status(500).json({ msg: "Erro ao criar OS" });
+    respostaErro(res, error, "Erro ao criar OS.");
   }
 });
+
+// ==========================================
+// LISTAR ORDENS DE SERVIÇO
+// ==========================================
 
 app.get("/os", async (req, res) => {
   try {
-    const ordens = await OS.find().sort({ data: -1 });
+    const ordens = await OS.find().sort({
+      data: -1
+    });
+
     res.json(ordens);
+
   } catch (error) {
-    res.status(500).json({ msg: "Erro ao buscar OS" });
+    respostaErro(res, error, "Erro ao buscar OS.");
   }
 });
+
+// ==========================================
+// EDITAR OS E ALTERAR STATUS
+// ==========================================
 
 app.put("/os/:id", async (req, res) => {
   try {
+    if (!validarId(req.params.id)) {
+      return res.status(400).json({
+        msg: "OS inválida."
+      });
+    }
+
     const osAtual = await OS.findById(req.params.id);
 
     if (!osAtual) {
-      return res.status(404).json({ msg: "OS não encontrada" });
+      return res.status(404).json({
+        msg: "OS não encontrada."
+      });
     }
 
+    const statusPermitidos = [
+      "Recebido",
+      "Em reparo",
+      "Pronto"
+    ];
+
     const novoStatus = req.body.status ?? osAtual.status;
+
+    if (!statusPermitidos.includes(novoStatus)) {
+      return res.status(400).json({
+        msg: "Status inválido."
+      });
+    }
+
+    // IMPORTANTE:
+    // Nunca alteramos osAtual.data.
+    // Assim a data original de entrada é preservada.
+
     let dataSaida = osAtual.dataSaida || null;
 
-    if (novoStatus === "Pronto" && osAtual.status !== "Pronto") {
-      // OS acabou de ficar pronta: grava a data de conclusão
+    if (
+      novoStatus === "Pronto" &&
+      osAtual.status !== "Pronto"
+    ) {
+      // Registra a data exata em que a OS ficou pronta.
       dataSaida = new Date();
+
     } else if (novoStatus !== "Pronto") {
-      // OS voltou para outro status: limpa a data de saída
+      // Voltou para reparo ou recebido.
+      // Uma nova conclusão terá uma nova data de saída.
       dataSaida = null;
     }
 
+    const dadosAtualizados = {
+      cliente: req.body.cliente ?? osAtual.cliente,
+
+      equipamento:
+        req.body.equipamento ?? osAtual.equipamento,
+
+      defeito:
+        req.body.defeito ?? osAtual.defeito,
+
+      valor:
+        req.body.valor !== undefined
+          ? Number(req.body.valor) || 0
+          : osAtual.valor,
+
+      obs: req.body.obs ?? osAtual.obs,
+
+      itens: req.body.itens ?? osAtual.itens,
+
+      status: novoStatus,
+
+      dataSaida
+    };
+
     const os = await OS.findByIdAndUpdate(
       req.params.id,
+      { $set: dadosAtualizados },
       {
-        cliente: req.body.cliente ?? osAtual.cliente,
-        equipamento: req.body.equipamento ?? osAtual.equipamento,
-        defeito: req.body.defeito ?? osAtual.defeito,
-        valor: req.body.valor !== undefined ? Number(req.body.valor) : osAtual.valor,
-        obs: req.body.obs ?? osAtual.obs,
-        itens: req.body.itens ?? osAtual.itens,
-        status: novoStatus,
-        dataSaida
-      },
-      { new: true }
+        new: true,
+        runValidators: true
+      }
     );
 
     res.json(os);
+
   } catch (error) {
-    res.status(500).json({ msg: "Erro ao editar OS" });
+    respostaErro(res, error, "Erro ao editar OS.");
   }
 });
 
+// ==========================================
+// EXCLUIR OS
+// ==========================================
+
 app.delete("/os/:id", async (req, res) => {
   try {
-    await OS.findByIdAndDelete(req.params.id);
-    res.json({ msg: "OS excluída com sucesso" });
+    if (!validarId(req.params.id)) {
+      return res.status(400).json({
+        msg: "OS inválida."
+      });
+    }
+
+    const removida = await OS.findByIdAndDelete(
+      req.params.id
+    );
+
+    if (!removida) {
+      return res.status(404).json({
+        msg: "OS não encontrada."
+      });
+    }
+
+    res.json({
+      msg: "OS excluída com sucesso."
+    });
+
   } catch (error) {
-    res.status(500).json({ msg: "Erro ao excluir OS" });
+    respostaErro(res, error, "Erro ao excluir OS.");
   }
 });
+
+// ==========================================
+// LOGIN DO FINANCEIRO
+// ==========================================
 
 app.post("/financeiro/login", (req, res) => {
   const senha = String(req.body?.senha || "");
 
   if (senha !== SENHA_FINANCEIRO) {
-    return res.status(401).json({ msg: "Senha do financeiro incorreta" });
+    return res.status(401).json({
+      msg: "Senha do financeiro incorreta."
+    });
   }
 
   tokenFinanceiro = crypto.randomBytes(32).toString("hex");
-  res.json({ token: tokenFinanceiro });
+
+  res.json({
+    token: tokenFinanceiro
+  });
 });
+
+// ==========================================
+// PROTEÇÃO DO FINANCEIRO
+// ==========================================
 
 function protegerFinanceiro(req, res, next) {
   const autorizacao = req.headers.authorization || "";
+
   const token = autorizacao.startsWith("Bearer ")
     ? autorizacao.slice(7)
     : "";
 
   if (!tokenFinanceiro || token !== tokenFinanceiro) {
-    return res.status(401).json({ msg: "Acesso ao financeiro não autorizado" });
+    return res.status(401).json({
+      msg: "Acesso ao financeiro não autorizado."
+    });
   }
 
   next();
 }
 
-app.get("/financeiro/mes", protegerFinanceiro, async (req, res) => {
-  try {
-    const agora = new Date();
-    const inicioMes = new Date(agora.getFullYear(), agora.getMonth(), 1);
-    const fimMes = new Date(agora.getFullYear(), agora.getMonth() + 1, 1);
+// ==========================================
+// FINANCEIRO MENSAL
+// ==========================================
 
-    const ordens = await OS.find({
-      status: "Pronto",
-      data: {
-        $gte: inicioMes,
-        $lt: fimMes
-      }
-    });
+app.get(
+  "/financeiro/mes",
+  protegerFinanceiro,
+  async (req, res) => {
+    try {
+      const agora = new Date();
 
-    const total = ordens.reduce((soma, os) => soma + (os.valor || 0), 0);
+      const inicioMes = new Date(
+        agora.getFullYear(),
+        agora.getMonth(),
+        1
+      );
 
-    res.json({
-      mes: agora.getMonth() + 1,
-      ano: agora.getFullYear(),
-      total,
-      quantidade: ordens.length
-    });
-  } catch (error) {
-    res.status(500).json({ msg: "Erro ao carregar financeiro" });
+      const fimMes = new Date(
+        agora.getFullYear(),
+        agora.getMonth() + 1,
+        1
+      );
+
+      // Agora considera o mês em que o serviço
+      // foi concluído, e não o mês de entrada.
+
+      const ordens = await OS.find({
+        status: "Pronto",
+
+        dataSaida: {
+          $gte: inicioMes,
+          $lt: fimMes
+        }
+      });
+
+      const total = ordens.reduce(
+        (soma, os) => soma + (Number(os.valor) || 0),
+        0
+      );
+
+      res.json({
+        mes: agora.getMonth() + 1,
+        ano: agora.getFullYear(),
+        total,
+        quantidade: ordens.length
+      });
+
+    } catch (error) {
+      respostaErro(
+        res,
+        error,
+        "Erro ao carregar financeiro."
+      );
+    }
   }
-});
+);
+
+// ==========================================
+// PÁGINA INICIAL
+// ==========================================
 
 app.get("/", (req, res) => {
-  res.sendFile(path.join(__dirname, "public", "index.html"));
+  res.sendFile(
+    path.join(__dirname, "public", "index.html")
+  );
 });
 
-const PORT = process.env.PORT || 3000;
+// ==========================================
+// INICIAR SERVIDOR
+// ==========================================
 
 app.listen(PORT, () => {
-  console.log(`Servidor rodando na porta ${PORT}`);
+  console.log(`Servidor rodando na porta ${PORT} 🚀`);
 });
